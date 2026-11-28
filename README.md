@@ -106,3 +106,22 @@ Locally: `make api` builds the full site into `_site/`, `make serve-site` serves
 Player, ranking and roster API responses expose `trending` (Sleeper top 100 adds/drops, 24 and 168 hours) and `daily_projections` (best-effort provider stat lines scored with the league settings, partial lines labeled). Actual season and last-five FPPG remain available. No synthetic projected FPPG is generated. Source status is in `freshness.market_sources`; missing values are not zeros. Data refreshes on the existing Pages schedule. For alternate live leagues, points still use the configured site scoring.
 
 Roster percentages were removed after the NBA research feed continued to disagree with the Sleeper app even with numeric dynasty league type: Kevin Huerter 19.9% in the feed versus 47% reported in the app. Do not substitute ESPN or generic ownership. Actual configured-league roster membership, availability and add/drop trends remain available. Reintroduce percentages only after an independently validated app-equivalent source is found.
+
+## NFL support (Worker / MCP)
+
+The same MCP endpoint now supports NFL and NBA. NBA is unchanged by default. Set `sport: "nfl"` or pass an NFL `league_id`; the default NFL league is `1312932672368033792` (override via Worker variable `DEFAULT_NFL_LEAGUE_ID`).
+
+Examples:
+- `get_league({sport:"nfl",team:"ethanperello"})`: roster, open slots, free agents, market and projection data.
+- `get_rankings({sport:"nfl",type:"dynasty",available_only:true,position:"RB"})`: dynasty ranks and trade values.
+- `get_rankings({sport:"nfl",type:"playoff",available_only:true})`: projected playoff totals with complete coverage only.
+- `get_rankings({sport:"nfl",type:"redraft"})`: redraft market ranks (distinct from projected ROS points).
+- `search_players({sport:"nfl",sort_by:"trade_value",available_only:true})`.
+- `get_player({sport:"nfl",name_or_id:"Kimani Vidal"})`: actual weekly stat lines, league-scored fantasy points, provider projections, injury/depth-chart metadata.
+- `get_transactions` and `get_matchup`: infer sport from league or accept sport=nfl; NFL uses NFL state, player names and public matchup player points, not NBA lock-ins.
+
+REST equivalents: `/api/overview?sport=nfl`, `/api/league?sport=nfl`, `/api/players?sport=nfl&available_only=true`, `/api/player?sport=nfl&name_or_id=Kimani%20Vidal`, `/api/rankings?sport=nfl&type=playoff`, and existing matchup/transaction routes.
+
+Sources: documented Sleeper NFL player catalog, live league data and trending adds/drops; best-effort Sleeper weekly stats/projections (undocumented endpoints), FantasyCalc dynasty and redraft market data matched by Sleeper ID. Values use the league's team count, QB slots and PPR rate, not a universal trade-value scale. Market rankings are not an expert consensus. Projection ranking requires full weekly coverage; partial/empty feeds are explicitly marked. Unavailable values are null, not zero; no estimated roster percentages. ROS covers current week through Week 17, playoff window defaults to three weeks beginning at league playoff start (capped at Week 17); inspect week coverage before comparing totals. Recent actual PPG uses observed provider game lines and may omit zero-stat/inactive games or include in-progress current-week games. Nonstandard scoring may be partial. See response sources and coverage metadata. NBA Pages UI remains unchanged.
+
+Worker deployment uses the existing push-triggered workflow on the default branch. Run `npm test --prefix worker` for offline fixture tests, then verify `/health` version 1.3.0 and an NFL league call after deployment. A connected MCP client may need to refresh its cached tool schema for the new parameters.
