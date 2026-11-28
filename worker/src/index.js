@@ -7,6 +7,8 @@
 //
 // Env: DATA_URL = base URL of the Pages site (set in wrangler.toml).
 
+import { nflCatalog, nflContext, nflQuery, nflId, isNFL } from './nfl.js';
+
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const SLEEPER = 'https://api.sleeper.app/v1';
 const CACHE_TTL = 300; // seconds; the site rebuilds ~3x a day
@@ -69,14 +71,14 @@ async function findPlayer(env, q) {
 }
 
 // Live Sleeper league joined with our player data (works for any public Sleeper league).
-async function liveLeague(env, leagueId) {
+async function liveLeague(env, leagueId, metrics = true) {
   const id = String(leagueId).match(/(\d{6,})/)?.[1];
   if (!id) throw new Error('league_id should be the number in the Sleeper league URL');
   const base = `${env.SLEEPER_URL || SLEEPER}/league/${id}`; // SLEEPER_URL: test override only
-  const [lg, rosters, users, all] = await Promise.all([
-    getJSON(base, 60), getJSON(`${base}/rosters`, 60), getJSON(`${base}/users`, 60), site(env, 'api/players.json'),
-  ]);
+  const lg = await getJSON(base, 60);
   if (!lg?.league_id) throw new Error(`Sleeper league ${id} not found`);
+  if (isNFL(lg)) return (await nflContext(env, getJSON, {league_id:id, metrics})).league;
+  const [rosters, users, all] = await Promise.all([getJSON(`${base}/rosters`,60),getJSON(`${base}/users`,60),site(env,'api/players.json')]);
   const bySid = Object.fromEntries(all.players.filter(p => p.sleeper_id).map(p => [p.sleeper_id, p]));
   const umap = Object.fromEntries((users || []).map(u => [u.user_id, u]));
   const owned = new Set();
@@ -99,7 +101,7 @@ async function liveLeague(env, leagueId) {
   const best_available = all.players.filter(p => p.sleeper_id && !owned.has(p.sleeper_id) && p.rankings?.ros)
     .slice(0, 60).map(p => ({ ...row(p), fantasy_team: undefined }));
   return {
-    configured: true, live: true, league_id: id, name: lg.name, season: lg.season, status: lg.status,
+    configured: true, live: true, sport: 'nba', league_id: id, name: lg.name, season: lg.season, status: lg.status,
     roster_positions: lg.roster_positions, scoring_settings_raw: lg.scoring_settings,
     current_week_hint: lg.settings?.leg ?? null,
     note: 'Fantasy points (fppg) use the site\'s published scoring, which may differ from this league\'s; scoring_settings_raw is this league\'s.',
@@ -121,28 +123,28 @@ async function matchupWeek(env, lg, supplied) {
     return n;
   }
   try {
-    const state = await getJSON((env.SLEEPER_URL || SLEEPER) + '/state/nba', 45);
+    const state = await getJSON((env.SLEEPER_URL || SLEEPER) + '/state/' + (lg.sport === 'nfl' ? 'nfl' : 'nba'), 45);
     if ([state?.season, state?.league_season].some(s => String(s) === String(lg.season))) {
-      const n = Number(state?.leg ?? state?.week);
+      const n = Number(lg.sport === 'nfl' ? state?.week ?? state?.leg : state?.leg ?? state?.week);
       if (Number.isInteger(n) && n >= 1 && n <= 60) return n;
     }
   } catch (_) { /* fallback to the league's own current leg */ }
   const n = Number(lg.current_week_hint);
   if (Number.isInteger(n) && n >= 1 && n <= 60) return n;
-  throw new Error('Could not determine the current NBA matchup week; pass week explicitly.');
+  throw new Error('Could not determine the current matchup week; pass week explicitly.');
 }
 const matchesTeam = (team, query) =>
   String(team.roster_id) === String(query) || fold(team.team_name).includes(fold(query)) || fold(team.owner).includes(fold(query));
 
 async function liveTransactions(a, env) {
-  const lg = await liveLeague(env, requestedLeagueId(env, a.league_id));
+  const lg = await liveLeague(env, requestedLeagueId(env, a.sport === 'nfl' ? nflId(env,a) : a.league_id), false);
   const currentWeek = await matchupWeek(env, lg, a.week);
   const back = a.week == null ? clampLimit(a.weeks_back, 3, 12) : 1;
   const weeks = Array.from({ length: back }, (_, i) => currentWeek - i).filter(n => n >= 1);
   const base = (env.SLEEPER_URL || SLEEPER) + '/league/' + lg.league_id;
   const batches = await Promise.all(weeks.map(w => getJSON(base + '/transactions/' + w, 45)));
-  const allPlayers = await site(env, 'api/players.json');
-  const nameById = Object.fromEntries(allPlayers.players.filter(p => p.sleeper_id).map(p => [String(p.sleeper_id), p.name]));
+  const allPlayers = lg.sport === 'nfl' ? Object.values(await nflCatalog(env,getJSON)) : (await site(env,'api/players.json')).players;
+  const nameById = Object.fromEntries(allPlayers.filter(p => p.sleeper_id).map(p => [String(p.sleeper_id), p.name]));
   const teamById = Object.fromEntries(lg.teams.map(t => [String(t.roster_id), t]));
   const annotate = (p, rid) => ({
     player_id: String(p), name: nameById[String(p)] ?? null,
@@ -180,11 +182,11 @@ async function liveTransactions(a, env) {
   };
 }
 async function liveMatchup(a, env) {
-  const lg = await liveLeague(env, requestedLeagueId(env, a.league_id));
+  const lg = await liveLeague(env, requestedLeagueId(env, a.sport === 'nfl' ? nflId(env,a) : a.league_id), false);
   const week = await matchupWeek(env, lg, a.week);
   const base = (env.SLEEPER_URL || SLEEPER) + '/league/' + lg.league_id;
   const [raw, all] = await Promise.all([
-    getJSON(base + '/matchups/' + week, 45), site(env, 'api/players.json'),
+    getJSON(base + '/matchups/' + week, 45), lg.sport === 'nfl' ? nflCatalog(env,getJSON).then(x=>({players:Object.values(x)})) : site(env, 'api/players.json'),
   ]);
   if (!Array.isArray(raw)) throw new Error('Sleeper returned no matchups for week ' + week);
   const players = Object.fromEntries(all.players.filter(p => p.sleeper_id).map(p => [String(p.sleeper_id), p]));
@@ -193,13 +195,15 @@ async function liveMatchup(a, env) {
     const p = players[String(id)], onRoster = roster?.players?.find(x => String(x.sleeper_id) === String(id));
     return {
       player_id: String(id), name: p?.name ?? onRoster?.name ?? null,
-      nba_team: p?.team ?? onRoster?.team ?? null,
+      [lg.sport === 'nfl' ? 'nfl_team' : 'nba_team']: p?.team ?? onRoster?.team ?? null,
+      ...(lg.sport === 'nfl' ? {fantasy_points: roster?.weekly_points?.[String(id)] ?? null} : {}),
       lineup_position: index == null ? null : lg.roster_positions?.[index] ?? null,
       current_roster_slot: onRoster?.slot ?? null,
     };
   };
   let rows = raw.map(m => {
-    const t = teamById[String(m.roster_id)] ?? null;
+    const original = teamById[String(m.roster_id)] ?? null;
+    const t = original && lg.sport === 'nfl' ? {...original,weekly_points:m.players_points||{}} : original;
     const starterIds = (m.starters || []).filter(id => id && id !== '0');
     const starts = new Set(starterIds.map(String));
     const benchIds = (m.players || []).filter(id => id && !starts.has(String(id)));
@@ -220,18 +224,28 @@ async function liveMatchup(a, env) {
   return {
     league_id: lg.league_id, league: lg.name, week, roster_positions: lg.roster_positions,
     lineups_source: 'Sleeper weekly matchup starters; current_roster_slot is the live roster state',
-    lock_ins: { available: false, source: 'public_sleeper_api', note: LOCK_NOTE },
+    ...(lg.sport === 'nfl' ? {sport:'nfl',points_source:'Sleeper public matchup player points'} : {lock_ins: { available: false, source: 'public_sleeper_api', note: LOCK_NOTE }}),
     matchups: rows,
   };
 }
 
 // ---------------------------------------------------------------- tools
 const str = (description, extra = {}) => ({ type: 'string', description, ...extra });
+const sportArg = str('Sport (NBA default, NFL for football)', {enum:['nba','nfl']});
+const leagueArg = str('Sleeper league ID or URL; football uses the configured NFL league if omitted');
+async function wantsNFL(a,env){
+  if(a.sport==='nfl')return true;
+  if(a.sport==='nba')return false;
+  if(!a.league_id)return false;
+  const id=requestedLeagueId(env,a.league_id);
+  return isNFL(await getJSON((env.SLEEPER_URL||SLEEPER)+'/league/'+id,60));
+}
 const TOOLS = {
   get_overview: {
-    description: 'Start here. Data freshness, the fantasy scoring used, ranking sources and their status, and the configured Sleeper league\'s teams and records.',
-    inputSchema: { type: 'object', properties: {} },
-    async run(_, env) {
+    description: 'Start here. NBA by default; set sport=nfl or NFL league_id for football. Data freshness, the fantasy scoring used, ranking sources and their status, and the configured Sleeper league\'s teams and records.',
+    inputSchema: { type: 'object', properties: {sport:sportArg,league_id:leagueArg} },
+    async run(a, env) {
+      if(await wantsNFL(a,env))return nflQuery(a,env,getJSON,'overview');
       const [idx, staticLeague] = await Promise.all([site(env, 'api/index.json'), site(env, 'api/league.json')]);
       let lg = staticLeague;
       if (env.DEFAULT_LEAGUE_ID) {
@@ -247,20 +261,22 @@ const TOOLS = {
     },
   },
   search_players: {
-    description: 'Find and filter NBA players. Returns compact rows: consensus ROS and dynasty ranks, fantasy points per game (season and last 5), minutes, injury status, Sleeper fantasy team, 24h/7d add/drop trends and daily provider projections if available.',
+    description: 'Find and filter NBA or NFL players. For football use sport=nfl or the NFL league_id; includes dynasty/redraft market value, actual scoring, playoff projections and availability. Returns compact rows: consensus ROS and dynasty ranks, fantasy points per game (season and last 5), minutes, injury status, Sleeper fantasy team, 24h/7d add/drop trends and daily provider projections if available.',
     inputSchema: {
       type: 'object', properties: {
+        sport:sportArg, league_id:leagueArg,
         query: str('Part of a player name'),
-        position: str('Position', { enum: POSITIONS }),
-        team: str('NBA team abbreviation, e.g. LAL'),
+        position: str('Position', { enum: [...POSITIONS,'QB','RB','WR','TE','K','DEF'] }),
+        team: str('NBA or NFL team abbreviation'),
         available_only: { type: 'boolean', description: 'Only players not rostered in the configured league' },
         fantasy_team: str('Only players on this fantasy team (name or part of it)'),
         healthy_only: { type: 'boolean', description: 'Exclude players with an injury designation' },
-        sort_by: str('Sort order (default ros)', { enum: Object.keys(SORTS) }),
+        sort_by: str('Sort order (default ros)', { enum: [...Object.keys(SORTS),'redraft','trade_value','playoff'] }),
         limit: { type: 'integer', description: 'Default 25, max 200' },
       },
     },
     async run(a, env) {
+      if(await wantsNFL(a,env))return nflQuery(a,env,getJSON,'search');
       let rows = (await site(env, 'api/players.json')).players.map(row);
       if (a.query) { const q = fold(a.query); rows = rows.filter(r => fold(r.name).includes(q)); }
       if (a.position) rows = rows.filter(r => r.positions?.includes(a.position.toUpperCase()));
@@ -275,14 +291,16 @@ const TOOLS = {
     },
   },
   get_player: {
-    description: 'Everything about one player: rankings by source, season and last-5 averages, injury details and outlook, fantasy team, recent game logs with fantasy points, trending adds/drops and provider projections when available. No synthetic FPPG.',
+    description: 'Everything about one NBA or NFL player (sport=nfl or NFL league_id for football): rankings by source, season and last-5 averages, injury details and outlook, fantasy team, recent game logs with fantasy points, trending adds/drops and provider projections when available. No synthetic FPPG.',
     inputSchema: {
       type: 'object', required: ['name_or_id'], properties: {
+        sport:sportArg, league_id:leagueArg,
         name_or_id: str('Player name (accents optional), or id / Sleeper id'),
         games: { type: 'integer', description: 'Recent games to include (default 10, 0 = all)' },
       },
     },
     async run(a, env) {
+      if(await wantsNFL(a,env))return nflQuery(a,env,getJSON,'player');
       const { player, candidates } = await findPlayer(env, a.name_or_id);
       if (!player) return { error: `No single match for "${a.name_or_id}".`, did_you_mean: candidates };
       const d = await site(env, `api/players/${encodeURIComponent(player.id)}.json`);
@@ -291,16 +309,18 @@ const TOOLS = {
     },
   },
   get_rankings: {
-    description: 'Consensus dynasty or rest-of-season (ROS) ranking, with each source\'s rank (FantasyPros, Hashtag Basketball), FPPG, injury and fantasy team.',
+    description: 'NBA consensus dynasty/ROS rankings; NFL dynasty and redraft market ranks from FantasyCalc, ROS and playoff rankings from complete Sleeper weekly projections. Set sport=nfl or pass NFL league_id.',
     inputSchema: {
       type: 'object', properties: {
-        type: str('Ranking type (default ros)', { enum: ['ros', 'dynasty'] }),
-        position: str('Position', { enum: POSITIONS }),
+        sport:sportArg, league_id:leagueArg,
+        type: str('Ranking type (default ros); redraft market and playoff projections for NFL', { enum: ['ros', 'dynasty','redraft','playoff'] }),
+        position: str('Position', { enum: [...POSITIONS,'QB','RB','WR','TE','K','DEF'] }),
         available_only: { type: 'boolean', description: 'Only players not rostered in the configured league' },
         limit: { type: 'integer', description: 'Default 50, max 200' },
       },
     },
     async run(a, env) {
+      if(await wantsNFL(a,env))return nflQuery(a,env,getJSON,'rankings');
       const d = await site(env, `api/rankings/${a.type === 'dynasty' ? 'dynasty' : 'ros'}.json`);
       let rows = d.players;
       if (a.position) rows = rows.filter(r => r.positions?.includes(a.position.toUpperCase()));
@@ -312,17 +332,18 @@ const TOOLS = {
     description: 'Sleeper league: scoring, teams with records and full rosters (ranks, FPPG, lineup slot), and the best available players. Without league_id it returns the site\'s configured league; with league_id it reads that Sleeper league live. Pass team for one roster.',
     inputSchema: {
       type: 'object', properties: {
-        league_id: str('Optional Sleeper league id or league URL, read live'),
+        sport:sportArg, league_id:leagueArg,
         team: str('Optional team name, owner name or roster id'),
       },
     },
     async run(a, env) {
-      const lg = (a.league_id || env.DEFAULT_LEAGUE_ID) ? await liveLeague(env, a.league_id || env.DEFAULT_LEAGUE_ID) : await site(env, 'api/league.json');
+      const id=a.sport==='nfl'?nflId(env,a):a.league_id||env.DEFAULT_LEAGUE_ID;
+      const lg = id ? await liveLeague(env,id) : await site(env, 'api/league.json');
       if (!lg.configured) return { ...lg, tip: 'Pass league_id (the number in the Sleeper league URL) to read a league live.' };
       if (!a.team) return lg;
       const q = fold(a.team);
       const teams = lg.teams.filter(t => String(t.roster_id) === String(a.team) || fold(t.team_name).includes(q) || fold(t.owner).includes(q));
-      return teams.length ? { league_id: lg.league_id, name: lg.name, roster_positions: lg.roster_positions, teams } : { error: `No team matches "${a.team}"`, teams: lg.teams.map(t => t.team_name) };
+      return teams.length ? (lg.sport==='nfl'?{...lg,teams}:{ league_id: lg.league_id, name: lg.name, roster_positions: lg.roster_positions, teams }) : { error: `No team matches "${a.team}"`, teams: lg.teams.map(t => t.team_name) };
     },
   },
 
@@ -330,7 +351,7 @@ const TOOLS = {
     description: 'Live Sleeper transaction history: add/drop, waiver, free-agent and trade moves (including traded picks and FAAB bids). Defaults to the last 3 matchup weeks in the configured league. Filter by team or week.',
     inputSchema: {
       type: 'object', properties: {
-        league_id: str('Sleeper league ID or URL (optional when a default league is configured)'),
+        sport:sportArg, league_id:leagueArg,
         team: str('Filter moves involving this team: roster id, owner or part of team name'),
         week: { type: 'integer', description: 'One exact Sleeper matchup week; omitted = recent weeks' },
         weeks_back: { type: 'integer', description: 'Weeks to scan backward, default 3, max 12; ignored if week given' },
@@ -343,9 +364,9 @@ const TOOLS = {
     description: 'Live weekly Sleeper matchup and starting lineup, including bench, current IR/taxi players, opponent and public matchup score. Lock-In selections are NOT available from the documented public API; public points are not confirmed locked points.',
     inputSchema: {
       type: 'object', properties: {
-        league_id: str('Sleeper league ID or URL (optional when a default league is configured)'),
+        sport:sportArg, league_id:leagueArg,
         team: str('Optional roster id, owner or team name; returns opponent too'),
-        week: { type: 'integer', description: 'Sleeper matchup week (defaults to current NBA week)' },
+        week: { type: 'integer', description: 'Sleeper matchup week (defaults to current sport week)' },
       },
     },
     run: liveMatchup,
@@ -402,8 +423,8 @@ async function handle(msg, env) {
       return ok({
         protocolVersion: PROTOCOLS.includes(want) ? want : PROTOCOLS[0],
         capabilities: { tools: {} },
-        serverInfo: { name: 'hoops-tracker', title: 'Hoops Tracker', version: '1.2.0' },
-        instructions: 'NBA fantasy basketball data for a Sleeper points league: consensus dynasty and rest-of-season rankings, '
+        serverInfo: { name: 'hoops-tracker', title: 'Hoops Tracker', version: '1.3.0' },
+        instructions: 'NBA and NFL fantasy data. NBA is default; set sport=nfl or pass an NFL league_id for football. NFL uses actual league scoring, separate ID catalog, market rankings and weekly provider projections; missing projections are not zeros. NBA consensus dynasty and rest-of-season rankings, '
           + 'per-game stats and fantasy points, injuries, and Sleeper league rosters. Start with get_overview; use search_players '
           + 'or get_rankings for lists, get_player for one player, get_league for rosters, '
           + 'get_transactions for adds/drops/trades, get_matchup for starters/bench and opponents. '
@@ -448,11 +469,13 @@ export default {
       const out = await handle(body, env);
       return out ? json(out) : new Response(null, { status: 202, headers: CORS });
     }
-    if (['/api/league', '/api/matchup', '/api/transactions'].includes(url.pathname)) {
+    if (['/api/league', '/api/matchup', '/api/transactions','/api/overview','/api/players','/api/player','/api/rankings'].includes(url.pathname)) {
       if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
-      const action = { '/api/league': 'get_league', '/api/matchup': 'get_matchup', '/api/transactions': 'get_transactions' }[url.pathname];
+      const action = { '/api/league': 'get_league', '/api/matchup': 'get_matchup', '/api/transactions': 'get_transactions','/api/overview':'get_overview','/api/players':'search_players','/api/player':'get_player','/api/rankings':'get_rankings' }[url.pathname];
       try {
-        const result = await TOOLS[action].run(Object.fromEntries(url.searchParams.entries()), env);
+        const args=Object.fromEntries(url.searchParams.entries());
+        for(const k of ['available_only','healthy_only'])if(k in args)args[k]=args[k]==='true'||args[k]==='1';
+        const result = await TOOLS[action].run(args, env);
         return json(result, result.error ? 400 : 200, { 'Cache-Control': 'no-store' });
       } catch (e) {
         return json({ error: e.message }, 400);
@@ -460,7 +483,7 @@ export default {
     }
     if (url.pathname === '/' || url.pathname === '/health') {
       return json({
-        name: 'Hoops Tracker MCP server', version: '1.2.0', mcp_endpoint: `${url.origin}/mcp`, transport: 'streamable-http',
+        name: 'Hoops Tracker MCP server', version: '1.3.0', mcp_endpoint: `${url.origin}/mcp`, transport: 'streamable-http',
         data: env.DATA_URL, tools: Object.keys(TOOLS),
       });
     }
