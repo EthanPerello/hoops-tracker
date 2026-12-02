@@ -17,7 +17,7 @@ PLAYERS = [
     {"id": "100", "sid": "100", "name": "Star Guard", "team": "LAL", "pos": ["PG"], "age": 25,
      "rk": {"fp_ros": 1, "hb_ros": 3, "fp_dynasty": 2}, "logs": LOGS, "dyn": 1, "ros": 1, "dyn_avg": 2.0, "ros_avg": 2.0,
      "inj": {"status": "Out", "part": "Knee", "est_games": 5, "est_min": False, "missed": 2}},
-    {"id": "200", "sid": "200", "name": "Free Agent", "team": "BOS", "pos": ["C"], "age": 30,
+    {"id": "200", "sid": "200", "name": "Free Agent", "player_status": {"status": "retired", "review_required": True}, "team": "BOS", "pos": ["C"], "age": 30,
      "rk": {"fp_ros": 2}, "logs": LOGS[1:], "dyn": None, "ros": 2, "dyn_avg": None, "ros_avg": 2.0},
     {"id": "u:jose garcia", "sid": None, "name": "José García", "team": None, "pos": [], "rk": {"hb_ros": 9},
      "logs": [], "dyn": None, "ros": 3, "dyn_avg": None, "ros_avg": 9.0},
@@ -79,6 +79,7 @@ class BuildApiTests(unittest.TestCase):
         self.assertEqual((team["team_name"], team["record"]["wins"], team["points_for"]), ("Dunk Tank", 3, 400.5))
         self.assertEqual(team["players"][0]["slot"], "starter")
         self.assertEqual([p["name"] for p in lg["best_available"]], ["Free Agent"])  # unmatched players excluded
+        self.assertTrue(lg["best_available"][0]["player_status"]["review_required"])
         star = self.load("api/players/100.json")
         self.assertEqual(star["fantasy_team"]["team_name"], "Dunk Tank")
         # league scoring for game 1: 30 + 2*10 + 10 reb + td 5 + dd 1 = 66
