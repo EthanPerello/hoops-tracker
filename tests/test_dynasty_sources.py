@@ -30,3 +30,10 @@ class DynastySourcesTest(unittest.TestCase):
         path = "/fantasy/basketball/news/fantasy-basketball-dynasty-rankings-december-update"
         self.assertEqual(U.rotoworld_article_urls(f'<a href="{path}?cid=foo">Ranks</a>'), ["https://www.nbcsports.com" + path])
         self.assertIsNone(U.published_date("<p>No date</p>"))
+
+    def test_exclusion_only_for_verified_status(self):
+        overrides = {"1590": {"status": "stepped_away", "reason": "Verified announcement"}}
+        self.assertEqual(U.player_status({"sid": "1590"}, {"status": "Active"}, overrides)["status"], "stepped_away")
+        self.assertEqual(U.player_status({"sid": "999"}, {"status": "Retired"}, {})["status"], "retired")
+        self.assertIsNone(U.player_status({"sid": "999"}, {"status": "Inactive", "injury_status": "Out"}, {}))
+        self.assertIsNone(U.player_status({"sid": "1590"}, {"status": "Active"}, {}))
