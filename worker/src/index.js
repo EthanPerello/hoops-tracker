@@ -49,7 +49,7 @@ function row(p) {
     rankings: Object.fromEntries(["dynasty", "ros"].map(type => [type, r[type] ? { ...r[type], source_count: Object.keys(r[type].sources || {}).length } : null])),
     dynasty_avg_rank: r.dynasty?.avg ?? null, ros_avg_rank: r.ros?.avg ?? null,
     fppg: s.fppg ?? null, last5_fppg: l5.fppg ?? null, mpg: s.mpg ?? null, gp: s.gp ?? null,
-    injury: p.injury?.status ?? null, fantasy_team: p.fantasy_team?.team_name ?? null,
+    injury: p.injury?.status ?? null, player_status: p.player_status ?? null, fantasy_team: p.fantasy_team?.team_name ?? null,
     trending: p.trending ?? null, daily_projections: p.daily_projections ?? [],
   };
 }
@@ -125,7 +125,7 @@ async function liveLeague(env, leagueId, metrics = true) {
       players,
     };
   });
-  const best_available = all.players.filter(p => p.sleeper_id && !owned.has(p.sleeper_id) && p.rankings?.ros)
+  const best_available = all.players.filter(p => p.sleeper_id && !owned.has(p.sleeper_id) && !p.player_status && p.rankings?.ros?.consensus)
     .slice(0, 60).map(p => ({ ...row(p), fantasy_team: undefined }));
   return {
     configured: true, live: true, sport: 'nba', league_id: id, name: lg.name, season: lg.season, status: lg.status,
@@ -310,7 +310,7 @@ const TOOLS = {
       if (a.query) { const q = fold(a.query); rows = rows.filter(r => fold(r.name).includes(q)); }
       if (a.position) rows = rows.filter(r => r.positions?.includes(a.position.toUpperCase()));
       if (a.team) rows = rows.filter(r => (r.team || '').toUpperCase() === a.team.toUpperCase());
-      if (a.available_only) rows = rows.filter(r => !r.fantasy_team);
+      if (a.available_only) rows = rows.filter(r => !r.fantasy_team && !r.player_status);
       if (a.fantasy_team) { const q = fold(a.fantasy_team); rows = rows.filter(r => r.fantasy_team && fold(r.fantasy_team).includes(q)); }
       if (a.healthy_only) rows = rows.filter(r => !r.injury);
       const key = SORTS[a.sort_by] || SORTS.ros;
