@@ -610,13 +610,17 @@ def consensus(ranks_by_player):
 
 
 def player_status(entity, sleeper_player, overrides):
-    """Only verified explicit retirement/step-away statuses; injury/FA alone isn't exclusion."""
+    """Advisory status only; never remove a player from rankings or availability."""
     override = overrides.get(str(entity.get("sid"))) or overrides.get("name:" + norm(entity.get("name")))
     if override and override.get("status") in ("retired", "stepped_away"):
-        return override
+        verified_at = override.get("verified_at")
+        # A later NBA appearance is stronger evidence than an old announcement.
+        if not (verified_at and any(log[0] > verified_at for log in entity.get("logs", []) if log)):
+            return {**override, "review_required": True}
+        return None
     if str((sleeper_player or {}).get("status") or "").strip().lower() == "retired":
-        return {"status": "retired", "reason": "Sleeper explicitly lists player as retired",
-                "source_url": SLEEPER_URL}
+        return {"status": "retired", "reason": "Sleeper lists player as retired; verify current status before acting",
+                "source_url": SLEEPER_URL, "review_required": True}
     return None
 
 
@@ -671,9 +675,9 @@ def main():
     for e in entities.values():
         e["player_status"] = player_status(e, sleeper.get(e["sid"]), overrides)
     dyn_c = consensus({k: {s: r for s, r in e["rk"].items() if sources[s]["type"] == "dynasty"}
-                       for k, e in entities.items() if not e["player_status"]})
+                       for k, e in entities.items()})
     ros_c = consensus({k: {s: r for s, r in e["rk"].items() if sources[s]["type"] == "ros"}
-                       for k, e in entities.items() if not e["player_status"]})
+                       for k, e in entities.items()})
 
     today = today_et()
     tgames = team_game_dates(boxes)

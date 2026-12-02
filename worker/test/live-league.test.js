@@ -19,7 +19,7 @@ const players = [
 // Intentionally stale static ownership: a newly dropped player is still owned in Pages.
 players.push({ id: '400', sleeper_id: '400', name: 'Free Four', team: 'BOS', positions: ['SG'],
   rankings: { ros: { consensus: 220 }, dynasty: { consensus: 220 } }, season: { fppg: 12 },
-  fantasy_team: { team_name: 'Old Owner' } });
+  player_status: { status: 'stepped_away', review_required: true }, fantasy_team: { team_name: 'Old Owner' } });
 const league = { league_id: id, name: 'Deadball Dynasty', season: '2026',
   status: 'in_season', settings: { leg: 5 }, scoring_settings: { pts: 1 },
   roster_positions: ['PG', 'C', 'BN'] };
@@ -52,7 +52,7 @@ globalThis.fetch = async (input) => {
   const path = new URL(u).pathname;
   let value;
   if (path === '/api/players.json') value = { players };
-  else if (path === '/api/rankings/ros.json' || path === '/api/rankings/dynasty.json') value = { players: players.map(p => ({ id: p.id, name: p.name, fantasy_team: p.fantasy_team?.team_name ?? null })) };
+  else if (path === '/api/rankings/ros.json' || path === '/api/rankings/dynasty.json') value = { players: players.map(p => ({ id: p.id, name: p.name, player_status: p.player_status, fantasy_team: p.fantasy_team?.team_name ?? null })) };
   else if (path === '/api/players/400.json') value = { ...players[3], game_logs: [] };
   else if (path === '/api/index.json') value = { description: 'Test', freshness: {}, scoring: {}, glossary: {} };
   else if (path === '/api/league.json') value = { configured: false };
@@ -132,11 +132,13 @@ test('retired ownership metrics stay absent and trends remain sortable', async (
 test('search, rankings and player details use live ownership, not stale Pages', async () => {
   const free = await callTool('search_players', { available_only: true });
   assert.deepEqual(free.players.map(p => p.id), ['400']);
+  assert.equal(free.players[0].player_status?.review_required, true);
   const owned = await callTool('search_players', { fantasy_team: 'ethanperello' });
   assert.deepEqual(owned.players.map(p => p.id), ['100','200']);
   for (const type of ['ros','dynasty']) {
     const ranks = await callTool('get_rankings', { type, available_only: true });
     assert.deepEqual(ranks.players.map(p => p.id), ['400']);
+    assert.equal(ranks.players[0].player_status?.status, 'stepped_away');
   }
   const player = await callTool('get_player', { name_or_id: '400' });
   assert.equal(player.fantasy_team, null);
