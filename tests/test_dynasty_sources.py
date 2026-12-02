@@ -37,3 +37,8 @@ class DynastySourcesTest(unittest.TestCase):
         self.assertEqual(U.player_status({"sid": "999"}, {"status": "Retired"}, {})["status"], "retired")
         self.assertIsNone(U.player_status({"sid": "999"}, {"status": "Inactive", "injury_status": "Out"}, {}))
         self.assertIsNone(U.player_status({"sid": "1590"}, {"status": "Active"}, {}))
+
+    def test_status_clears_after_new_game(self):
+        overrides = {"1590": {"status": "stepped_away", "verified_at": "2026-11-06"}}
+        self.assertTrue(U.player_status({"sid": "1590", "logs": [["2026-11-01"]]}, {}, overrides)["review_required"])
+        self.assertIsNone(U.player_status({"sid": "1590", "logs": [["2026-12-01"]]}, {}, overrides))
