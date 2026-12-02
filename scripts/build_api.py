@@ -329,7 +329,7 @@ def build(out, league_id=None, site_url="", mcp_url="", market=None):
               if s in src_meta and src_meta[s]["type"] == typ}
         rank = p.get("dyn" if typ == "dynasty" else "ros")
         avg = p.get("dyn_avg" if typ == "dynasty" else "ros_avg")
-        return {"consensus": rank, "avg": avg, "sources": by, "source_count": len(by)} if rank or (p.get("player_status") and by) else None
+        return {"consensus": rank, "avg": avg, "sources": by, "source_count": len(by)} if rank else None
 
     full, summaries = {}, []
     for p in players:
@@ -389,10 +389,10 @@ def build(out, league_id=None, site_url="", mcp_url="", market=None):
 
     # ---- rankings
     def ranking_list(typ):
-        rows = [s for s in summaries if (s["rankings"][typ] or {}).get("consensus") is not None and not s.get("player_status")]
+        rows = [s for s in summaries if (s["rankings"][typ] or {}).get("consensus") is not None  ]
         rows.sort(key=lambda s: s["rankings"][typ]["consensus"])
         return [{"rank": s["rankings"][typ]["consensus"], "avg_rank": s["rankings"][typ]["avg"],
-                 "sources": s["rankings"][typ]["sources"], "source_count": s["rankings"][typ]["source_count"], "id": s["id"], "name": s["name"], "team": s["team"],
+                 "player_status": s.get("player_status"), "sources": s["rankings"][typ]["sources"], "source_count": s["rankings"][typ]["source_count"], "id": s["id"], "name": s["name"], "team": s["team"],
                  "positions": s["positions"], "fppg": (s["season"] or {}).get("fppg"),
                  **{k: s[k] for k in ("trending", "daily_projections")},
                  "injury_status": (s["injury"] or {}).get("status"),
@@ -442,14 +442,14 @@ def build(out, league_id=None, site_url="", mcp_url="", market=None):
                       | {"players": sorted((roster_player(x, t) for x in t["_players"]),
                                            key=lambda r: (r.get("ros_rank") or 9999))} for t in teams],
             "best_available": [{"id": s["id"], "name": s["name"], "team": s["team"], "positions": s["positions"],
-                                "ros_rank": s["rankings"]["ros"]["consensus"],
+                                "player_status": s.get("player_status"), "ros_rank": s["rankings"]["ros"]["consensus"],
                                 "rankings": s["rankings"],
                                 "dynasty_rank": (s["rankings"]["dynasty"] or {}).get("consensus"),
                                 "fppg": (s["season"] or {}).get("fppg"), "last5_fppg": (s["last5"] or {}).get("fppg"),
                                 **{k: s[k] for k in ("trending", "daily_projections")},
                  "injury_status": (s["injury"] or {}).get("status")}
                                for s in summaries if s["sleeper_id"] and not s["fantasy_team"]
-                               and not s.get("player_status") and (s["rankings"]["ros"] or {}).get("consensus") is not None][:60],
+                               and (s["rankings"]["ros"] or {}).get("consensus") is not None][:60],
             "fetched_at": now,
             "live_sleeper_endpoints": {k: f"{SLEEPER}/league/{league['league_id']}{v}" for k, v in
                                        {"league": "", "rosters": "/rosters", "users": "/users",
@@ -491,6 +491,7 @@ def build(out, league_id=None, site_url="", mcp_url="", market=None):
     glossary = {
         "rankings.*.consensus": "Consensus rank (1 = best) from averaging each source's rank.",
         "rankings.*.avg": "The average source rank behind the consensus.",
+        "player_status": "Advisory retirement/step-away flag only. Verify recent news before acting; flagged players remain in rankings and availability.",
         "rankings.*.sources": "Each source's own rank: " + ", ".join(sorted(set(SOURCE_KEYS.values()))) + ".",
         "dynasty": "Long-term (keeper/dynasty) value.", "ros": "Rest-of-season value.",
         "season / last5": "Per-game averages over the season / the player's last 5 games played (DNPs excluded).",
