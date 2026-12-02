@@ -31,6 +31,7 @@ DATA = ROOT / "data"
 BOX = DATA / "box"
 CACHE = DATA / "cache"
 ALIASES_FILE = Path(__file__).resolve().parent / "aliases.json"
+PLAYER_STATUS_FILE = Path(__file__).resolve().parent / "player_status.json"
 
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/124.0 Safari/537.36")
@@ -608,6 +609,17 @@ def consensus(ranks_by_player):
     return {k: (i, avg, -negn) for i, (avg, negn, k) in enumerate(scored, 1)}
 
 
+def player_status(entity, sleeper_player, overrides):
+    """Only verified explicit retirement/step-away statuses; injury/FA alone isn't exclusion."""
+    override = overrides.get(str(entity.get("sid"))) or overrides.get("name:" + norm(entity.get("name")))
+    if override and override.get("status") in ("retired", "stepped_away"):
+        return override
+    if str((sleeper_player or {}).get("status") or "").strip().lower() == "retired":
+        return {"status": "retired", "reason": "Sleeper explicitly lists player as retired",
+                "source_url": SLEEPER_URL}
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--full", action="store_true", help="re-download every box score")
@@ -655,10 +667,13 @@ def main():
             if e["sid"] is None and not e.get("pos"):
                 e["pos"] = [x for x in re.split(r"[/,]", r.get("pos") or "") if x]
 
+    overrides = read_json(PLAYER_STATUS_FILE, {})
+    for e in entities.values():
+        e["player_status"] = player_status(e, sleeper.get(e["sid"]), overrides)
     dyn_c = consensus({k: {s: r for s, r in e["rk"].items() if sources[s]["type"] == "dynasty"}
-                       for k, e in entities.items()})
+                       for k, e in entities.items() if not e["player_status"]})
     ros_c = consensus({k: {s: r for s, r in e["rk"].items() if sources[s]["type"] == "ros"}
-                       for k, e in entities.items()})
+                       for k, e in entities.items() if not e["player_status"]})
 
     today = today_et()
     tgames = team_game_dates(boxes)
@@ -670,7 +685,7 @@ def main():
     out = []
     for k, e in entities.items():
         sp = sleeper.get(e["sid"]) if e["sid"] else None
-        if not e["logs"] and k not in dyn_c and k not in ros_c:
+        if not e["logs"] and k not in dyn_c and k not in ros_c and not e["player_status"]:
             continue
         if sp:
             e["name"] = sp.get("full_name") or e["name"]
