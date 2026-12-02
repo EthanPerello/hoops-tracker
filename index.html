@@ -249,6 +249,7 @@ const win = p => ui.win === 'l5' ? p.l5 : p.s;
 function visible() {
   const q = fold(ui.q).trim();
   return players.filter(p => {
+    if (p.player_status && ownerOf(p) == null && !q) return false;
     if (!ui.flt.some(f => f === 'mine' ? (league && ownerOf(p) === myRid && myRid != null)
         : f === 'rostered' ? ownerOf(p) != null && ownerOf(p) !== myRid : ownerOf(p) == null)) return false;   // checked boxes combine as OR
     if (ui.starOnly && !stars.has(p.id)) return false;
@@ -283,7 +284,7 @@ function nameCell(p, stat) {
   const o = ownerLabel(p);
   const pos = (p.pos || []).slice(0, 2).join('/');
   const sub = (pos ? `<span class="bdg">${esc(pos)}</span>` : '') + (p.team ? `<span class="bdg">${esc(p.team)}</span>` : '')
-    + injTag(p)
+    + (p.player_status ? `<span class="tag">${esc(p.player_status.status.replace(/_/g, " "))}</span>` : injTag(p))
     + (o ? `<span class="own ${o === 'You' ? 'me' : ''}">${esc(o)}</span>` : '');
   return `<div class="c nm" data-id="${esc(p.id)}"><b>${esc(p.name)}</b><small>${sub}</small><button class="star ${stars.has(p.id) ? 'on' : ''}" data-star="${esc(p.id)}" aria-label="Star">${stars.has(p.id) ? '★' : '☆'}</button></div>`;
 }
@@ -365,6 +366,7 @@ function showPlayer(id) {
     <div class="badges"><span class="badge">${esc(p.team || 'FA')}</span><span class="badge">${esc((p.pos || []).join('/') || '—')}</span>
       ${p.age ? `<span class="badge">Age ${esc(p.age)}</span>` : ''}
       <span class="badge">${o ? (o === 'You' ? '✅ Your team' : 'Owner: ' + esc(o)) : league ? 'Available' : 'No league linked'}</span></div>
+    ${p.player_status ? `<div class="injbox"><b>${esc(p.player_status.status.replace(/_/g, " "))}</b> · ${esc(p.player_status.reason)}${p.player_status.verified_at ? " · verified " + esc(p.player_status.verified_at) : ""}</div>` : ""}
     ${inj}
     <div class="kv"><div><b>${p.dyn ?? '—'}</b><small>Dynasty</small></div><div><b>${p.ros ?? '—'}</b><small>ROS</small></div>
       <div><b>${fmt(p.s?.fppg)}</b><small>FPPG</small></div><div><b>${fmt(p.l5?.fppg)}</b><small>L5 FPPG</small></div></div>
