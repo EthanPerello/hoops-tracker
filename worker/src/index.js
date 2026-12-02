@@ -46,6 +46,8 @@ function row(p) {
   return {
     id: p.id, name: p.name, team: p.team, positions: p.positions, age: p.age,
     ros_rank: r.ros?.consensus ?? null, dynasty_rank: r.dynasty?.consensus ?? null,
+    rankings: Object.fromEntries(["dynasty", "ros"].map(type => [type, r[type] ? { ...r[type], source_count: Object.keys(r[type].sources || {}).length } : null])),
+    dynasty_avg_rank: r.dynasty?.avg ?? null, ros_avg_rank: r.ros?.avg ?? null,
     fppg: s.fppg ?? null, last5_fppg: l5.fppg ?? null, mpg: s.mpg ?? null, gp: s.gp ?? null,
     injury: p.injury?.status ?? null, fantasy_team: p.fantasy_team?.team_name ?? null,
     trending: p.trending ?? null, daily_projections: p.daily_projections ?? [],
@@ -53,6 +55,7 @@ function row(p) {
 }
 const SORTS = {
   ros: r => r.ros_rank ?? 9999, dynasty: r => r.dynasty_rank ?? 9999,
+  dynasty_avg: r => r.dynasty_avg_rank ?? 9999, ros_avg: r => r.ros_avg_rank ?? 9999,
   fppg: r => -(r.fppg ?? -999), last5_fppg: r => -(r.last5_fppg ?? -999), mpg: r => -(r.mpg ?? -999),
   trending_adds: r => -(r.trending?.['24']?.adds ?? -Infinity),
   trending_drops: r => -(r.trending?.['24']?.drops ?? -Infinity),
