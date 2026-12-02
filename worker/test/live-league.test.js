@@ -16,6 +16,10 @@ const players = [
   { id: '300', sleeper_id: '300', name: 'Dropped Three', team: 'NYK', positions: ['PF'], age: 24,
     rankings: { ros: { consensus: 200 }, dynasty: { consensus: 150 } }, season: { fppg: 15 }, last5: { fppg: 16 } },
 ];
+// Intentionally stale static ownership: a newly dropped player is still owned in Pages.
+players.push({ id: '400', sleeper_id: '400', name: 'Free Four', team: 'BOS', positions: ['SG'],
+  rankings: { ros: { consensus: 220 }, dynasty: { consensus: 220 } }, season: { fppg: 12 },
+  fantasy_team: { team_name: 'Old Owner' } });
 const league = { league_id: id, name: 'Deadball Dynasty', season: '2026',
   status: 'in_season', settings: { leg: 5 }, scoring_settings: { pts: 1 },
   roster_positions: ['PG', 'C', 'BN'] };
@@ -48,6 +52,8 @@ globalThis.fetch = async (input) => {
   const path = new URL(u).pathname;
   let value;
   if (path === '/api/players.json') value = { players };
+  else if (path === '/api/rankings/ros.json' || path === '/api/rankings/dynasty.json') value = { players: players.map(p => ({ id: p.id, name: p.name, fantasy_team: p.fantasy_team?.team_name ?? null })) };
+  else if (path === '/api/players/400.json') value = { ...players[3], game_logs: [] };
   else if (path === '/api/index.json') value = { description: 'Test', freshness: {}, scoring: {}, glossary: {} };
   else if (path === '/api/league.json') value = { configured: false };
   else if (path === '/v1/league/' + id) value = league;
@@ -113,23 +119,25 @@ test('rejects invalid matchup weeks', async () => {
   assert.match(d.error, /week must be/);
 });
 
-test('market metrics are returned and sortable', async () => {
-  const d = await callTool('search_players', { sort_by: 'roster_pct' });
+test('retired ownership metrics stay absent and trends remain sortable', async () => {
+  const d = await callTool('search_players', { sort_by: 'trending_adds' });
   assert.equal(d.players[0].name, 'Starter One');
-  assert.equal(d.players[0].roster_pct, 95);
-  assert.equal(d.players[0].espn_roster_pct, 90);
   assert.equal(d.players[0].fppg, 50);
   assert.equal(d.players[0].last5_fppg, 55);
-  assert.ok(!Object.hasOwn(d.players[0], 'projected_fppg'));
   assert.equal(d.players[0].trending['24'].adds, 12);
-  const bench = d.players.find(p => p.id === '200');
-  assert.equal(bench.roster_pct, null);
-  assert.equal(bench.sleeper_dynasty_candidate_pct, 60);
-  assert.equal(bench.espn_roster_pct, 1.42);
-  const candidates = await callTool('search_players', { sort_by: 'sleeper_dynasty_candidate_pct' });
-  assert.equal(candidates.players[0].name, 'Bench Two');
-  const espn = await callTool('search_players', { sort_by: 'espn_roster_pct' });
-  assert.equal(espn.players[0].name, 'Starter One');
-  const trends = await callTool('search_players', { sort_by: 'trending_adds' });
-  assert.equal(trends.players[0].name, 'Starter One');
+  for (const p of d.players) for (const key of ['roster_pct','roster_pct_source','espn_roster_pct','sleeper_dynasty_candidate_pct','projected_fppg']) {
+    assert.ok(!Object.hasOwn(p, key));
+  }
+});
+test('search, rankings and player details use live ownership, not stale Pages', async () => {
+  const free = await callTool('search_players', { available_only: true });
+  assert.deepEqual(free.players.map(p => p.id), ['400']);
+  const owned = await callTool('search_players', { fantasy_team: 'ethanperello' });
+  assert.deepEqual(owned.players.map(p => p.id), ['100','200']);
+  for (const type of ['ros','dynasty']) {
+    const ranks = await callTool('get_rankings', { type, available_only: true });
+    assert.deepEqual(ranks.players.map(p => p.id), ['400']);
+  }
+  const player = await callTool('get_player', { name_or_id: '400' });
+  assert.equal(player.fantasy_team, null);
 });
