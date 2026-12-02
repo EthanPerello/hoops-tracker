@@ -70,6 +70,30 @@ async function findPlayer(env, q) {
   return part.length === 1 ? { player: part[0] } : { candidates: part.slice(0, 10).map(p => p.name) };
 }
 
+// Resolve ownership directly from Sleeper, independently of the Pages refresh.
+async function liveOwners(a, env) {
+  const supplied = a.league_id || env.DEFAULT_LEAGUE_ID;
+  if (!supplied) return null;
+  const id = requestedLeagueId(env, supplied);
+  const base = (env.SLEEPER_URL || SLEEPER) + '/league/' + id;
+  const [rosters, users] = await Promise.all([getJSON(base + '/rosters', 60), getJSON(base + '/users', 60)]);
+  if (!Array.isArray(rosters) || !rosters.length || !Array.isArray(users)) {
+    throw new Error('Live Sleeper ownership is unavailable; cannot verify roster availability.');
+  }
+  const umap = new Map(users.map(u => [String(u.user_id), u]));
+  const owners = new Map();
+  for (const r of rosters) {
+    const u = umap.get(String(r.owner_id)) || {};
+    for (const pid of r.players || []) {
+      const slot = (r.starters || []).includes(pid) ? 'starter'
+        : (r.reserve || []).includes(pid) ? 'injured_reserve' : (r.taxi || []).includes(pid) ? 'taxi' : 'bench';
+      owners.set(String(pid), { roster_id: r.roster_id, team_name: u.metadata?.team_name || u.display_name || 'Team ' + r.roster_id, owner: u.display_name ?? null, slot });
+    }
+  }
+  return owners;
+}
+const ownerFor = (owners, p) => owners.get(String(p.sleeper_id ?? p.id)) ?? null;
+
 // Live Sleeper league joined with our player data (works for any public Sleeper league).
 async function liveLeague(env, leagueId, metrics = true) {
   const id = String(leagueId).match(/(\d{6,})/)?.[1];
@@ -277,7 +301,9 @@ const TOOLS = {
     },
     async run(a, env) {
       if(await wantsNFL(a,env))return nflQuery(a,env,getJSON,'search');
-      let rows = (await site(env, 'api/players.json')).players.map(row);
+      const [data, owners] = await Promise.all([site(env, 'api/players.json'), liveOwners(a, env)]);
+      let rows = data.players.map(p => ({ ...row(p), ...(owners ? { fantasy_team: ownerFor(owners, p)?.team_name ?? null } : {}) }));
+      if (!owners && (a.available_only || a.fantasy_team)) throw new Error('Configure a Sleeper league to verify ownership.');
       if (a.query) { const q = fold(a.query); rows = rows.filter(r => fold(r.name).includes(q)); }
       if (a.position) rows = rows.filter(r => r.positions?.includes(a.position.toUpperCase()));
       if (a.team) rows = rows.filter(r => (r.team || '').toUpperCase() === a.team.toUpperCase());
@@ -287,7 +313,7 @@ const TOOLS = {
       const key = SORTS[a.sort_by] || SORTS.ros;
       rows.sort((x, y) => key(x) - key(y));
       const limit = clampLimit(a.limit, 25);
-      return { count: rows.length, showing: Math.min(limit, rows.length), players: rows.slice(0, limit) };
+      return { count: rows.length, showing: Math.min(limit, rows.length), ownership_source: owners ? 'live Sleeper (60s cache)' : 'Pages snapshot', players: rows.slice(0, limit) };
     },
   },
   get_player: {
@@ -303,7 +329,8 @@ const TOOLS = {
       if(await wantsNFL(a,env))return nflQuery(a,env,getJSON,'player');
       const { player, candidates } = await findPlayer(env, a.name_or_id);
       if (!player) return { error: `No single match for "${a.name_or_id}".`, did_you_mean: candidates };
-      const d = await site(env, `api/players/${encodeURIComponent(player.id)}.json`);
+      const [d, owners] = await Promise.all([site(env, `api/players/${encodeURIComponent(player.id)}.json`), liveOwners(a, env)]);
+      if (owners) d.fantasy_team = ownerFor(owners, player);
       const n = parseInt(a.games ?? 10, 10);
       return { ...d, game_logs: n > 0 ? d.game_logs.slice(0, n) : d.game_logs, game_logs_note: `newest first; ${d.game_logs.length} games total` };
     },
@@ -321,11 +348,12 @@ const TOOLS = {
     },
     async run(a, env) {
       if(await wantsNFL(a,env))return nflQuery(a,env,getJSON,'rankings');
-      const d = await site(env, `api/rankings/${a.type === 'dynasty' ? 'dynasty' : 'ros'}.json`);
-      let rows = d.players;
+      const [d, owners] = await Promise.all([site(env, `api/rankings/${a.type === 'dynasty' ? 'dynasty' : 'ros'}.json`), liveOwners(a, env)]);
+      let rows = d.players.map(p => owners ? { ...p, fantasy_team: ownerFor(owners, p)?.team_name ?? null } : p);
+      if (!owners && a.available_only) throw new Error('Configure a Sleeper league to verify ownership.');
       if (a.position) rows = rows.filter(r => r.positions?.includes(a.position.toUpperCase()));
       if (a.available_only) rows = rows.filter(r => !r.fantasy_team);
-      return { type: d.type, method: d.method, sources: d.sources, players: rows.slice(0, clampLimit(a.limit, 50)) };
+      return { type: d.type, method: d.method, sources: d.sources, ownership_source: owners ? 'live Sleeper (60s cache)' : 'Pages snapshot', players: rows.slice(0, clampLimit(a.limit, 50)) };
     },
   },
   get_league: {
