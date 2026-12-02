@@ -24,6 +24,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urljoin
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
@@ -447,7 +448,7 @@ def parse_hb_dynasty(text):
         team = next((b for b in badges if b not in POSITIONS and re.fullmatch(r"[A-Z]{2,4}", b)), None)
         rows.append({"name": strip_tags(n.group(1)), "rank": int(r.group(1)),
                      "pos": "/".join(pos), "team": team_norm(team)})
-    return rows, None
+    return rows, published_date(text)
 
 
 def parse_hb_table(text):
@@ -469,11 +470,101 @@ def parse_hb_table(text):
     return rows, None
 
 
+def published_date(text):
+    """Publisher date, never the time at which we fetched the page."""
+    plain = strip_tags(text)
+    for pattern in (
+        r"(?:last updated|updated|published)\s*:?\s*(\d{1,2}\s+[A-Za-z]+\s+\d{4})",
+        r"(?:last updated|updated|published)\s*:?\s*([A-Za-z]+\s+\d{1,2},\s*\d{4})",
+    ):
+        m = re.search(pattern, plain, re.I)
+        if m:
+            for fmt in ("%d %B %Y", "%B %d, %Y", "%d %b %Y", "%b %d, %Y"):
+                try:
+                    return datetime.strptime(m.group(1), fmt).date().isoformat()
+                except ValueError:
+                    pass
+    return None
+
+
+def ranking_table(text, name_idx, team_idx, pos_idx, min_cols, header_tokens):
+    """Read only a table with the expected header; don't turn other stats into ranks."""
+    for table in re.findall(r"<table\b[^>]*>.*?</table>", text, re.I | re.S):
+        trs = re.findall(r"<tr\b[^>]*>(.*?)</tr>", table, re.I | re.S)
+        if not trs:
+            continue
+        header = strip_tags(trs[0]).lower()
+        if not all(x in header for x in header_tokens):
+            continue
+        rows = []
+        seen = set()
+        for tr in trs[1:]:
+            cells = [strip_tags(x) for x in re.findall(r"<td\b[^>]*>(.*?)</td>", tr, re.I | re.S)]
+            if len(cells) < min_cols or not cells[0].lstrip("#").strip().isdigit():
+                continue
+            name = cells[name_idx]
+            rank = int(cells[0].lstrip("#").strip())
+            if rank < 1 or not name or "draft (pick" in name.lower() or norm(name) in seen:
+                continue
+            seen.add(norm(name))
+            rows.append({"name": name, "rank": rank, "team": team_norm(cells[team_idx]), "pos": cells[pos_idx]})
+        if len(rows) >= 30:
+            return rows
+    raise ValueError("complete ranking table not found (at least 30 players required)")
+
+
+def parse_hb_keeper(text):
+    return ranking_table(text, 1, 2, 3, 6, ("player", "team", "pos", "value")), published_date(text)
+
+
+def parse_rotoworld(text):
+    return ranking_table(text, 1, 3, 2, 5, ("rank", "player", "position", "team", "change")), published_date(text)
+
+
+def rotoworld_article_urls(text):
+    """Find the latest monthly dynasty rankings linked by the publisher."""
+    urls = []
+    for href in re.findall(r"""href\s*=\s*["']([^"']+)["']""", text, re.I):
+        url = urljoin("https://www.nbcsports.com", htmllib.unescape(href)).split("?")[0]
+        if re.fullmatch(r"https://www\.nbcsports\.com/fantasy/basketball/news/fantasy-basketball-dynasty-rankings-[a-z0-9-]+", url) and url not in urls:
+            urls.append(url)
+    return urls[:6]
+
+
+def fetch_rotoworld(source, prev):
+    urls = []
+    try:
+        urls = rotoworld_article_urls(http_get(source["url"]))
+    except Exception:
+        pass
+    for url in (prev.get("article_url"), source["seed_url"]):
+        if url and url not in urls:
+            urls.append(url)
+    candidates = []
+    for url in urls:
+        try:
+            rows, date = parse_rotoworld(http_get(url))
+            if date and len(rows) >= 100:
+                candidates.append((date, url, rows))
+        except Exception:
+            pass
+    if not candidates:
+        raise ValueError("No dated Rotoworld dynasty ranking article could be parsed")
+    date, url, rows = max(candidates, key=lambda x: x[0])
+    return rows, date, url
+
+
 SOURCES = [
     {"id": "fp_dynasty", "label": "FantasyPros", "type": "dynasty",
      "url": "https://www.fantasypros.com/nba/rankings/dynasty-overall.php", "parse": parse_fantasypros},
     {"id": "hb_dynasty", "label": "Hashtag", "type": "dynasty",
      "url": "https://hashtagbasketball.com/fantasy-basketball-dynasty-rankings", "parse": parse_hb_dynasty},
+    {"id": "rw_dynasty", "label": "Rotoworld", "type": "dynasty",
+     "url": "https://www.nbcsports.com/fantasy/basketball",
+     "seed_url": "https://www.nbcsports.com/fantasy/basketball/news/fantasy-basketball-dynasty-rankings-dyson-daniels-ausar-thompson-enter-top-50-in-december-update",
+     "parse": parse_rotoworld},
+    {"id": "hb_keeper", "label": "Hashtag Crowd", "type": "dynasty",
+     "url": "https://hashtagbasketball.com/keeper", "parse": parse_hb_keeper},
     {"id": "fp_ros", "label": "FantasyPros", "type": "ros",
      "url": "https://www.fantasypros.com/nba/rankings/ros-overall.php", "parse": parse_fantasypros},
     {"id": "hb_ros", "label": "Hashtag 9-cat", "type": "ros",
@@ -491,7 +582,12 @@ def update_sources():
         entry = dict(prev)
         entry.update(label=s["label"], type=s["type"], url=s["url"])
         try:
-            rows, upd = s["parse"](http_get(s["url"]))
+            if s["id"] == "rw_dynasty":
+                rows, upd, article_url = fetch_rotoworld(s, prev)
+                entry["article_url"] = article_url
+            else:
+                rows, upd = s["parse"](http_get(s["url"]))
+            # Do not claim a fresh publisher update when a date was unavailable.
             if len(rows) < 30:
                 raise ValueError(f"only {len(rows)} players parsed - page layout probably changed")
             entry.update(ok=True, error=None, players=rows, source_updated=upd,
@@ -614,7 +710,8 @@ def main():
                      "ok": sources[s["id"]].get("ok"), "error": sources[s["id"]].get("error"),
                      "count": len(sources[s["id"]].get("players", [])),
                      "fetched_at": sources[s["id"]].get("last_good_at"),
-                     "source_updated": sources[s["id"]].get("source_updated")}
+                     "source_updated": sources[s["id"]].get("source_updated"),
+                     "url": sources[s["id"]].get("article_url") or s["url"]}
                     for s in SOURCES if s["id"] in sources],
     }
     write_json(DATA / "players.json", out)
