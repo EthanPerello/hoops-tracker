@@ -122,7 +122,7 @@ td.fp{color:var(--accent);font-weight:600}
 <div class="tools">
 <div class="bar">
   <input class="search" id="q" type="search" placeholder="Search players" autocomplete="off">
-  <div class="seg" id="viewSeg"><button data-v="fantasy" class="on">Fantasy</button><button data-v="stats">Stats</button></div>
+  <div class="seg" id="viewSeg"><button data-v="fantasy" class="on">Fantasy</button><button data-v="stats">Stats</button><button data-v="rankings">Ranks</button></div>
 </div>
 <div class="chips" id="filterChips" style="padding-top:2px">
   <button class="chip" data-f="mine">☐ My players</button><button class="chip" data-f="rostered">☐ Other teams</button><button class="chip" data-f="avail">☐ Available</button><button class="chip" id="starChip" aria-label="Starred only" title="Starred only">☆</button>
@@ -172,7 +172,8 @@ ui.q = '';
 // fppg/mpg and every st_* stat follow the Season / Last 5 toggle.
 const FANT_COLS = [['dyn','DYN'],['ros','ROS'],['fppg','FPPG'],['mpg','MPG']];
 const STAT_COLS = [['dyn','DYN'],['ros','ROS'],['st_gp','GP'],['mpg','MIN'],['st_pts','PTS'],['st_reb','REB'],['st_ast','AST'],['st_stl','STL'],['st_blk','BLK'],['st_to','TO'],['st_tpm','3PM'],['st_fgp','FG%'],['st_ftp','FT%'],['fppg','FPPG']];
-const ASC = new Set(['dyn','ros']);
+const ASC = new Set(['dyn','ros','dyn_avg','ros_avg','dyn_count','ros_count']);
+const rankCols = () => [['dyn','DYN #'],['dyn_avg','DYN avg'],['dyn_count','DYN n'], ...((meta?.sources || []).filter(s=>s.type==='dynasty').map(s=>['rk_'+s.id,s.label])), ['ros','ROS #'],['ros_avg','ROS avg'],['ros_count','ROS n'], ...((meta?.sources || []).filter(s=>s.type==='ros').map(s=>['rk_'+s.id,s.label]))];
 
 /* ---------------- fantasy points ---------------- */
 function fpOf(l, s = S) {
@@ -236,8 +237,12 @@ function leagueIdFrom(text) {
 function val(p, k) {
   switch (k) {
     case 'dyn': return p.dyn; case 'ros': return p.ros;
+    case 'dyn_avg': return p.dyn_avg; case 'ros_avg': return p.ros_avg;
+    case 'dyn_count': return (meta?.sources || []).filter(s=>s.type==='dynasty' && p.rk?.[s.id]!=null).length;
+    case 'ros_count': return (meta?.sources || []).filter(s=>s.type==='ros' && p.rk?.[s.id]!=null).length;
     case 'fppg': return win(p)?.fppg; case 'mpg': return win(p)?.min;
   }
+  if (k.startsWith('rk_')) return p.rk?.[k.slice(3)];
   if (k.startsWith('st_')) return win(p)?.[k.slice(3)];
 }
 const win = p => ui.win === 'l5' ? p.l5 : p.s;
@@ -255,7 +260,8 @@ function visible() {
 function rankCls(v) { return v == null ? 'dim' : v <= 12 ? 'r1' : v <= 36 ? 'r2' : v <= 100 ? 'r3' : 'r4'; }
 function cell(k, p, stat) {
   const v = val(p, k), id = esc(p.id);
-  if (k === 'dyn' || k === 'ros') return `<div class="c ${rankCls(v)}" data-id="${id}">${v ?? '—'}</div>`;
+  if (k === 'dyn' || k === 'ros' || k.startsWith('rk_')) return `<div class="c ${rankCls(v)}" data-id="${id}">${v ?? '—'}</div>`;
+  if (k.endsWith('_count')) return `<div class="c dim" data-id="${id}">${v}</div>`;
   if (k === 'fppg') return `<div class="c" data-id="${id}"><b>${fmt(v)}</b></div>`;
   if (k === 'mpg' && !stat) return `<div class="c dim" data-id="${id}">${fmt(v)}</div>`;
   return `<div class="c" data-id="${id}">${fmt(v, k === 'st_gp' ? 0 : 1)}</div>`;
@@ -283,7 +289,8 @@ function nameCell(p, stat) {
 }
 function render() {
   const stat = ui.view === 'stats';
-  const cols = stat ? STAT_COLS : FANT_COLS;
+  const rankingView = ui.view === 'rankings';
+  const cols = rankingView ? rankCols() : stat ? STAT_COLS : FANT_COLS;
   const sortKey = ui.sort.key;
   let rows = visible();
   const dir = ui.sort.dir;
@@ -295,12 +302,13 @@ function render() {
   });
   const t = $('#tbl');
   t.style.setProperty('--n', cols.length);
-  t.style.setProperty('--w', stat ? '46px' : '58px');
+  t.style.setProperty('--w', rankingView ? '100px' : stat ? '46px' : '58px');
   t.style.setProperty('--namew', '128px');
-  let h = '<div class="grid"><div class="hd nm">Player · ' + rows.length + '</div>';
+  let h = rankingView ? '<div class="note" style="padding:8px"># = consensus position · avg = mean source rank · n = contributing sources. Missing ranks are not zero. Publisher dates: '+ (meta?.sources || []).map(s=>esc(s.label)+' '+esc(s.type)+' '+esc(s.source_updated || 'unknown')+(s.ok?'':' (fetch failed)')).join(' · ')+'</div>' : '';
+  h += '<div class="grid"><div class="hd nm">Player · ' + rows.length + '</div>';
   for (const [k, lab] of cols) {
     const on = k === sortKey;
-    h += `<div class="hd ${on ? 'on' : ''}" data-sort="${k}" ${on ? `data-dir="${dir === 1 ? '▲' : '▼'}"` : ''}>${lab}</div>`;
+    h += `<div class="hd ${on ? 'on' : ''}" data-sort="${k}" ${on ? `data-dir="${dir === 1 ? '▲' : '▼'}"` : ''}>${esc(lab)}</div>`;
   }
   const empty = !rows.length;
   if (!empty) for (const p of rows) {
@@ -318,7 +326,7 @@ function render() {
 }
 function setSort(key) {
   if (ui.sort.key === key) ui.sort.dir *= -1;
-  else ui.sort = { key, dir: ASC.has(key) ? 1 : -1 };
+  else ui.sort = { key, dir: ASC.has(key) || key.startsWith('rk_') ? 1 : -1 };
   saveUi(); render();
 }
 const saveUi = () => lsSet('hoops.ui', { ...ui, q: '' });
@@ -343,7 +351,7 @@ function showPlayer(id) {
   const o = ownerLabel(p);
   const srcRow = (type) => (meta?.sources || []).filter(s => s.type === type).map(s => {
     const r = p.rk?.[s.id];
-    return `<div class="src"><span>${esc(s.label)}${s.ok ? '' : ' <span class="dim">(stale)</span>'}</span><b>${r ?? '—'}</b></div>`;
+    return `<div class="src"><span>${esc(s.label)} <span class="dim">(${esc(s.source_updated || "publisher date unknown")}${s.ok ? "" : " · fetch failed"})</span></span><b>${r ?? '—'}</b></div>`;
   }).join('');
   const i = p.inj, rows = [];
   if (i) {
