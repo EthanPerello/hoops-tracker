@@ -103,6 +103,20 @@ def today_et():
         return (datetime.now(timezone.utc) - timedelta(hours=5)).date()
 
 
+def repair_ranking_name(name):
+    """Recover UTF-8 player names misread as Latin-1 or Windows-1252."""
+    if name.isascii():
+        return name
+    for encoding in ("latin-1", "cp1252"):
+        try:
+            repaired = name.encode(encoding).decode("utf-8")
+        except UnicodeError:
+            continue
+        if repaired.isprintable():
+            return repaired
+    return name
+
+
 def norm(name):
     s = unicodedata.normalize("NFKD", name or "")
     s = "".join(c for c in s if not unicodedata.combining(c)).lower()
@@ -503,7 +517,7 @@ def ranking_table(text, name_idx, team_idx, pos_idx, min_cols, header_tokens):
             cells = [strip_tags(x) for x in re.findall(r"<td\b[^>]*>(.*?)</td>", tr, re.I | re.S)]
             if len(cells) < min_cols or not cells[0].lstrip("#").strip().isdigit():
                 continue
-            name = cells[name_idx]
+            name = repair_ranking_name(cells[name_idx])
             rank = int(cells[0].lstrip("#").strip())
             if rank < 1 or not name or "draft (pick" in name.lower() or norm(name) in seen:
                 continue
@@ -666,7 +680,9 @@ def main():
         e["nba_id"] = pid
     for sid_, s in sources.items():
         for r in s.get("players", []):
-            e = entity(r["name"], r.get("team"), s["label"] + " " + s["type"])
+            # Cached rows may predate the HTML parser's encoding repair.
+            name = repair_ranking_name(r["name"])
+            e = entity(name, r.get("team"), s["label"] + " " + s["type"])
             e["rk"][sid_] = r["rank"]
             if e["sid"] is None and not e.get("pos"):
                 e["pos"] = [x for x in re.split(r"[/,]", r.get("pos") or "") if x]

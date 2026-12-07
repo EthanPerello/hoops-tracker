@@ -99,6 +99,32 @@ class NameTests(unittest.TestCase):
         self.assertEqual(U.norm("Ron Holland II"), "ron holland")
         self.assertEqual(U.norm("P.J. Washington Jr."), "pj washington")
 
+    def test_ranking_name_encoding(self):
+        names = ("Hugo González", "Nikola Jokić", "De’Andre Hunter", "Luka Dončić")
+        for name in names:
+            with self.subTest(name=name):
+                self.assertEqual(U.repair_ranking_name(name), name)
+                garbled = name.encode("utf-8").decode("latin-1")
+                self.assertEqual(U.repair_ranking_name(garbled), name)
+        for name in ("Hugo González", "De’Andre Hunter"):
+            garbled = name.encode("utf-8").decode("cp1252")
+            self.assertEqual(U.repair_ranking_name(garbled), name)
+        self.assertEqual(U.repair_ranking_name("Jaylen Brown"), "Jaylen Brown")
+        self.assertEqual(U.repair_ranking_name("João"), "João")
+
+    def test_rotoworld_encoding_matches_sleeper_and_deduplicates(self):
+        def row(rank, name):
+            return f"<tr><td>{rank}</td><td>{name}</td><td>G</td><td>BOS</td><td></td></tr>"
+
+        header = "<tr><th>Rank</th><th>Player</th><th>Position</th><th>Team</th><th>Change</th></tr>"
+        rows = row(196, "Hugo Gonz&Atilde;&iexcl;lez") + row(197, "Hugo González")
+        rows += "".join(row(i, f"Test Player {i}") for i in range(1, 30))
+        parsed, _ = U.parse_rotoworld(f"<table>{header}{rows}</table>")
+        hugo = [p for p in parsed if p["name"].startswith("Hugo")]
+        self.assertEqual(hugo, [{"rank": 196, "name": "Hugo González", "team": "BOS", "pos": "G"}])
+        sleeper = U.SleeperIndex({"4752": {"full_name": "Hugo González", "team": "BOS"}}, {})
+        self.assertEqual(sleeper.resolve(hugo[0]["name"], hugo[0]["team"]), "4752")
+
     def test_resolve(self):
         sleeper = {"1": {"full_name": "Ronald Holland II", "team": "DET", "status": "ACT"},
                    "2": {"full_name": "Bub Carrington", "team": "WAS", "status": "ACT"},

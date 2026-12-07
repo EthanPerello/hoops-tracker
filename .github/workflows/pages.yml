@@ -1,8 +1,8 @@
 name: Update data and deploy
 
 on:
-  schedule:            # 6:17am, 12:17pm, 6:17pm ET (UTC-4/5): fresh box scores in the morning, injury news through the day
-    - cron: "17 10,16,22 * * *"
+  schedule:            # 10:23, 16:23, and 22:23 UTC; staggered away from the top of the hour
+    - cron: "23 10,16,22 * * *"
   push:
     branches: [claude/serene-turing-6exmqg]
   workflow_dispatch:
