@@ -1,0 +1,14 @@
+name: Request Hoops Tracker refresh
+
+on:
+  push:
+    branches: [automation/refresh-data]
+
+permissions: {}
+
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "Request a Pages refresh from the default branch."

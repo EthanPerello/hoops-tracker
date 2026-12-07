@@ -6,6 +6,10 @@ on:
   push:
     branches: [claude/serene-turing-6exmqg]
   workflow_dispatch:
+  workflow_run:
+    workflows: [Request Hoops Tracker refresh]
+    types: [completed]
+    branches: [automation/refresh-data]
 
 permissions:
   contents: read
@@ -14,10 +18,17 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'workflow_run' }}
 
 jobs:
   deploy:
+    # A fallback signal can request a refresh, but can never supply code or artifacts.
+    # On workflow_run, checkout below uses the trusted default-branch commit.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     environment:
       name: github-pages
